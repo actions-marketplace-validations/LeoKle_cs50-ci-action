@@ -1,19 +1,18 @@
 import requests
 
-from settings import Settings
+COMMENT_MARKER = "<!-- cs50-ci-action -->"  # the HTML comment we identify the result comment by
 
 
 class GitHubPRCommenter:
-    def __init__(self, token, username=None):
+    def __init__(self, token: str, repository: str | None, pr_number: int | None):
         """
-        Initialize the commenter using environment and Settings.
+        Comment on `pr_number` in `repository` ("owner/repo").
         If there is no repo or PR context, commenting will be disabled.
         """
-        self.settings = Settings()
         self.token = token
         self.disabled = False
 
-        if not self.settings.github_repo or not self.settings.pr_number:
+        if not repository or not pr_number:
             print(
                 "💤 No PR context detected (missing GITHUB_REPOSITORY or PR number) "
                 "— commenting disabled."
@@ -21,8 +20,8 @@ class GitHubPRCommenter:
             self.disabled = True
             return
 
-        self.repo_owner, self.repo_name = self.settings.github_repo.split("/")
-        self.pr_number = self.settings.pr_number
+        self.repo_owner, self.repo_name = repository.split("/")
+        self.pr_number = pr_number
         self.api_base = f"https://api.github.com/repos/{self.repo_owner}/{self.repo_name}"
 
         self.headers = {
@@ -32,20 +31,31 @@ class GitHubPRCommenter:
 
     def _get_existing_comment(self):
         """
-        Find an existing comment on this PR created by this GitHub App.
+        Find the comment previously posted by this action on this PR.
+
+        A comment counts as ours if it was written by a bot account (comments created with a
+        GitHub App installation token are authored by `<app-slug>[bot]`) and contains
+        COMMENT_MARKER. Requiring both avoids matching a human who quotes the comment.
+        Follows pagination, since the API returns at most 100 comments per page.
         """
         if self.disabled:
             return None
 
-        comments_url = f"{self.api_base}/issues/{self.pr_number}/comments"
-        response = requests.get(comments_url, headers=self.headers)
-        response.raise_for_status()
-        comments = response.json()
+        url = f"{self.api_base}/issues/{self.pr_number}/comments"
+        params = {"per_page": 100}
 
-        for comment in comments:
-            app_info = comment.get("performed_via_github_app")
-            if app_info and app_info.get("id") == self.settings.app_id:
-                return comment
+        while url:
+            response = requests.get(url, headers=self.headers, params=params)
+            response.raise_for_status()
+
+            for comment in response.json():
+                is_bot = (comment.get("user") or {}).get("type") == "Bot"
+                if is_bot and COMMENT_MARKER in (comment.get("body") or ""):
+                    return comment
+
+            # the "next" URL already carries the query string
+            url = response.links.get("next", {}).get("url")
+            params = None
 
         return None
 
@@ -58,7 +68,7 @@ class GitHubPRCommenter:
 
         existing_comment = self._get_existing_comment()
         comments_url = f"{self.api_base}/issues/{self.pr_number}/comments"
-        body = body.strip()
+        body = f"{COMMENT_MARKER}\n{body.strip()}"
 
         if existing_comment:
             comment_id = existing_comment["id"]

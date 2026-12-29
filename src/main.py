@@ -1,20 +1,26 @@
+import sys
+
 from github.auth import GithubAuthProvider
 from github.cloner import GithubRepoCloner
 from github.commenter import GitHubPRCommenter
-from settings import Settings
+from settings import get_settings
 from testing.problem import ProblemTester
 from utils.markdown import build_results_markdown
 
 if __name__ == "__main__":
-    Settings()
+    settings = get_settings()
 
-    gh_token = GithubAuthProvider().get_token()
+    gh_token = GithubAuthProvider(
+        app_id=settings.GITHUB_APP_ID,
+        private_key=settings.GITHUB_PRIVATE_KEY_BASE64.get_secret_value(),
+        install_id=settings.GITHUB_INSTALLATION_ID,
+    ).get_token()
 
     problems_repo = GithubRepoCloner(
-        token=gh_token, repository=Settings().problems_repo, branch=Settings().problems_branch
+        token=gh_token, repository=settings.PROBLEMS_REPO, branch=settings.PROBLEMS_BRANCH
     )
     solutions_repo = GithubRepoCloner(
-        token=gh_token, repository=Settings().solutions_repo, branch=Settings().solutions_branch
+        token=gh_token, repository=settings.SOLUTIONS_REPO, branch=settings.SOLUTIONS_BRANCH
     )
 
     problem_tester = ProblemTester(problems_repo.get_repo_dir(), solutions_repo.get_repo_dir())
@@ -39,6 +45,14 @@ if __name__ == "__main__":
 
     markdown = build_results_markdown(results)
 
-    commenter = GitHubPRCommenter(token=gh_token)
+    commenter = GitHubPRCommenter(
+        token=gh_token, repository=settings.GITHUB_REPOSITORY, pr_number=settings.PR_NUMBER
+    )
 
     commenter.post_comment(markdown)
+
+    # fail the workflow run if any solution does not cause the expected result
+    # problems with missing solutions only cause a warning
+    if failed > 0:
+        print(f"\n🔴 {failed} solution(s) did not behave as expected.")
+        sys.exit(1)
